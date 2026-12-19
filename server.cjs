@@ -1,28 +1,47 @@
-const http=require('node:http'),fs=require('node:fs'),{DatabaseSync}=require('node:sqlite')
-process.chdir(__dirname)
-const db=new DatabaseSync('fifa_gems.sqlite')
-if(!db.prepare('PRAGMA table_info(users)').all().some(c=>c.name==='game_nick'))db.exec('ALTER TABLE users ADD COLUMN game_nick TEXT')
-const insert=db.prepare('INSERT INTO users(username,game_nick) VALUES (?,?) ON CONFLICT(username) DO NOTHING RETURNING id,username')
-const host='127.0.0.1:38762'
-http.createServer(async(req,res)=>{
- const end=(code,data={})=>res.writeHead(code,{'Content-Type':'application/json'}).end(JSON.stringify(data))
- if(req.headers.host!==host)return end(403)
- if(req.method==='GET'&&req.url==='/')return res.writeHead(200,{'Content-Type':'text/html;charset=utf-8','Cache-Control':'no-store'}).end(fs.readFileSync('index.html'))
- if(req.method!=='POST'||req.url!=='/profile')return end(404)
- if(req.headers.origin!=='http://'+host||req.headers['content-type']!=='application/json')return end(403)
- let username,game_nick
- try{
- let raw=''
- req.setEncoding('utf8')
- for await(const chunk of req){raw+=chunk;if(raw.length>256)return end(413)}
- ;({username,game_nick}=JSON.parse(raw))
- if(typeof game_nick!=='string'||!/^\p{L}[\p{L}0-9_]{2,23}$/u.test(game_nick))return end(400)
- if(typeof username!=='string'||!/^\p{L}[\p{L}0-9_]{2,23}$/u.test(username))return end(400)
- }catch{return end(400)}
- try{const row=insert.get(username,game_nick);return row?end(201,row):end(409)}catch{return end(500)}
-}).listen(38762,'127.0.0.1',()=>{
- console.log('http://'+host+' - Keep this window open. Press Ctrl+C to stop.')
- if(process.argv.includes('--open'))require('node:child_process').spawn('explorer.exe',['http://'+host],{windowsHide:true}).on('error',()=>console.log('Open the address above.'))
-})
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const {DatabaseSync} = require('node:sqlite');
+const hostname = '127.0.0.1';
+const port = Number(process.env.DEMO_PORT || 38762);
+const origin = 'http://' + hostname + ':' + port;
+const db = new DatabaseSync(path.join(__dirname, 'demo_profiles.sqlite'));
+db.exec(`CREATE TABLE IF NOT EXISTS demo_profiles (
+  id INTEGER PRIMARY KEY,
+  number_example TEXT NOT NULL CHECK(number_example IN ('demo-1','demo-2','demo-3')),
+  nickname_example TEXT NOT NULL CHECK(nickname_example IN ('DemoFC','BlueTeam','GoalTest'))
+)`);
+const insert = db.prepare('INSERT INTO demo_profiles (number_example,nickname_example) VALUES (?,?)');
+const samples = new Set(['demo-1','demo-2','demo-3']);
+const nicks = new Set(['DemoFC','BlueTeam','GoalTest']);
 
-
+const server = http.createServer(async (req,res) => {
+  const json = (status,data) => {
+    res.writeHead(status, {'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});
+    res.end(JSON.stringify(data));
+  };
+  if (req.headers.host !== hostname + ':' + port) return json(403,{ok:false});
+  if (req.method === 'GET' && req.url === '/') {
+    res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'});
+    return res.end(fs.readFileSync(path.join(__dirname,'index.html')));
+  }
+  if (req.method !== 'POST' || req.url !== '/demo-profile') return json(404,{ok:false});
+  if (req.headers.origin !== origin || req.headers['content-type'] !== 'application/json') return json(403,{ok:false});
+  try {
+    let raw = '';
+    req.setEncoding('utf8');
+    for await (const chunk of req) {
+      raw += chunk;
+      if (raw.length > 256) return json(413,{ok:false});
+    }
+    const data = JSON.parse(raw);
+    if (!data || !samples.has(data.numberExample) || !nicks.has(data.nickExample)) {
+      return json(400,{ok:false});
+    }
+    insert.run(data.numberExample,data.nickExample);
+    return json(201,{ok:true});
+  } catch {
+    return json(400,{ok:false});
+  }
+});
+server.listen(port,hostname, () => console.log('Open ' + origin + ' in your browser.'));
